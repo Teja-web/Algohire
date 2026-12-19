@@ -1,0 +1,62 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: pariksha
+      POSTGRES_PASSWORD: pariksha
+      POSTGRES_DB: pariksha
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pariksha"]
+      interval: 2s
+      retries: 30
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+  minio:
+    image: localstack/localstack:4.9.0
+    environment:
+      SERVICES: s3
+    ports: ["4566:4566"]
+    volumes: ["objects:/var/lib/localstack"]
+  migrate:
+    build: .
+    command: npm run migrate
+    environment: &appenv
+      DATABASE_URL: postgres://pariksha:pariksha@postgres:5432/pariksha
+      REDIS_URL: redis://redis:6379
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 4566
+      MINIO_ACCESS_KEY: test
+      MINIO_SECRET_KEY: test
+      PUBLIC_URL: http://localhost:3000
+      API_URL: http://app:3000
+    depends_on:
+      postgres: {condition: service_healthy}
+  app:
+    build: .
+    command: npm start
+    environment: *appenv
+    ports: ["3000:3000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      minio: {condition: service_started}
+  worker:
+    build: .
+    command: npm run worker
+    environment: *appenv
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+      minio: {condition: service_started}
+  web:
+    build: ./web
+    ports: ["5173:5173"]
+    depends_on: [app]
+volumes:
+  pgdata:
+  objects:
