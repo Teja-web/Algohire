@@ -1,13 +1,27 @@
+import {createHmac} from 'node:crypto';
 import { Worker } from 'bullmq';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
 import { score } from './domain.js';
-import { bucket, db, ensureBucket, enqueue, event, jobs, objects, redis, transaction } from './infra.js';
+import { bucket, db, ensureBucket, enqueue, event, jobs, now, objects, redis, transaction } from './infra.js';
 
 await ensureBucket();
-const worker = new Worker('pariksha',async job => {
+const role=process.env.ROLE ?? 'dispatch';
+if(role!=='dispatch') {
+const worker = new Worker(role,async job => {
+ if(job.name==='publish'){
+  const body=JSON.stringify(job.data);
+  const signature=createHmac('sha256',process.env.DEPARTMENT_KEY!).update(body).digest('hex');
+  const r=await fetch('http://department:3000/revisions',{method:'POST',body,headers:{'content-type':'application/json','x-signature':signature},signal:AbortSignal.timeout(3000)});
+  if(!r.ok)throw Error('Department returned '+r.status);
+ }
  if (job.name === 'card') {
   const {applicantId,revision}=job.data;
+  // Only the isolated assessment stack enables fault injection.
+  if(process.env.CRASH_AFTER && await redis.incr('fault:cards')===Number(process.env.CRASH_AFTER)+1){
+   await redis.set('fault:killed',job.id!);
+   process.kill(process.pid,'SIGKILL');
+  }
   const q=await db.query(`SELECT a.name,a.photo_url,x.centre_id,x.shift,c.status
    FROM applicants a JOIN allocations x ON x.applicant_id=a.id JOIN cards c ON c.applicant_id=a.id
    WHERE a.id=$1 AND c.revision=$2`,[applicantId,revision]);
@@ -49,6 +63,19 @@ const worker = new Worker('pariksha',async job => {
   const q=await db.query('SELECT * FROM notifications WHERE id=$1',[job.data.notificationId]);
   if (!q.rowCount || q.rows[0].status==='delivered') return;
   const n=q.rows[0];
+  const receipt=await fetch('http://vendor:3000/send',{method:'POST',headers:{'content-type':'application/json'},
+   body:JSON.stringify({key:n.vendor_key,channel:n.channel}),signal:AbortSignal.timeout(3000)});
+  if(!receipt.ok) throw Error('Vendor unavailable');
+  if(!(await receipt.json()).delivered) {
+   await transaction(async c=>{
+    const changed=await c.query("UPDATE notifications SET status='dropped' WHERE id=$1 AND status='queued' RETURNING id",[n.id]);
+    if(!changed.rowCount) return;
+    const id=n.id+'-fallback';
+    await c.query("INSERT INTO notifications(id,applicant_id,channel,topic,vendor_key) VALUES($1,$2,'whatsapp',$3,$1) ON CONFLICT DO NOTHING",[id,n.applicant_id,n.topic]);
+    await event(c,'NotificationRequested',id,{});
+   });
+   return;
+  }
   await transaction(async c => {
    await c.query(`INSERT INTO vendor_receipts(vendor_key,channel,delivered_at)
     VALUES($1,$2,now()) ON CONFLICT DO NOTHING`,[n.vendor_key,n.channel]);
@@ -56,13 +83,18 @@ const worker = new Worker('pariksha',async job => {
    await event(c,'NotificationDelivered',n.applicant_id,{channel:n.channel,topic:n.topic});
   });
  }
-}, { connection:redis, concurrency:5 });
+}, { connection:redis, concurrency:5, stalledInterval:5000, lockDuration:15000, limiter:role==="notify"?{max:100,duration:1000}:undefined });
 
 worker.on('failed',(job,error)=>console.error('Job failed',job?.id,error));
-setInterval(async () => {
+} else setInterval(async () => {
  try {
-  const pending=await db.query('SELECT * FROM outbox WHERE delivered_at IS NULL ORDER BY id LIMIT 100');
+  const pending=await db.query(`SELECT * FROM outbox WHERE delivered_at IS NULL AND (type<>'ResultRevisionReady' OR (payload->>'releaseAt')::timestamptz<=COALESCE((SELECT "current_time" FROM clock WHERE id=1),now())) ORDER BY id LIMIT 100`);
   for (const row of pending.rows) {
+   if(row.type==='ResultRevisionReady'){
+    if(new Date(row.payload.releaseAt)>await now())continue;
+    await enqueue('publish',row.aggregate_id,row.payload);
+   }
+   if(row.type==='NotificationRequested') await enqueue('notify',row.aggregate_id,{notificationId:row.aggregate_id});
    if (row.type==='AllocationChanged' || row.type==='PhotoChanged')
     await enqueue('card',`${row.aggregate_id}-${row.payload.revision}`,{applicantId:row.aggregate_id,revision:row.payload.revision},row.type==='PhotoChanged'?1:10);
    if (row.type==='SheetUploaded' || row.type==='AnswerKeyPublished' || row.type==='AttendanceObserved') {

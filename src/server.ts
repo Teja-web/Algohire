@@ -21,10 +21,22 @@ async function storePhoto(id:string,dataUri:string) {
  await objects.putObject(bucket,key,bytes); return key;
 }
 
+app.get('/dashboard',asyncRoute(async(req,res)=>{
+ const queries:Record<string,string>={
+  finance:"SELECT status,count(*) AS payments,sum(amount) AS amount FROM payments GROUP BY status",
+  reviewer:"SELECT id,shift,question,status FROM objections ORDER BY id LIMIT 100",
+  'department-1':`SELECT id AS revision,reason,release_at FROM result_revisions WHERE status='ready'
+   AND release_at<=COALESCE((SELECT "current_time" FROM clock WHERE id=1),now()) ORDER BY id DESC`,
+  board:"SELECT status,count(*) AS cards FROM cards GROUP BY status"
+ };
+ const role=actor(req);
+ if(!Object.hasOwn(queries,role))return res.sendStatus(403);
+ res.json((await db.query(queries[role])).rows);
+}));
 app.get('/health', (_req,res) => res.json({ ok: true }));
 app.post('/admin/clock', asyncRoute(async (req,res) => {
  requireRole(req,'board'); const time = z.string().datetime().nullable().parse(req.body.time);
- await db.query('UPDATE clock SET current_time=$1 WHERE id=1',[time]); res.json({ time });
+ await db.query('UPDATE clock SET "current_time"=$1 WHERE id=1',[time]); res.json({ time });
 }));
 app.post('/applicants', asyncRoute(async (req,res) => {
  const input = z.object({ id:z.string().min(1), name:z.string().min(1), dob:z.string(), photoData:z.string().optional(),
@@ -87,7 +99,7 @@ app.post('/allocation/run', asyncRoute(async (req,res) => {
     ON CONFLICT(applicant_id) DO UPDATE SET centre_id=$2,shift=$3,ground_floor=$4,revision=allocations.revision+1`,
     [a.applicant_id,a.centre_id,a.shift,a.ground_floor]);
    await c.query("UPDATE cards SET status='invalid' WHERE applicant_id=$1 AND status IN ('queued','ready')",[a.applicant_id]);
-   const rev=await c.query('SELECT revision FROM allocations WHERE applicant_id=$1',[a.applicant_id]);
+   const rev=await c.query('SELECT COALESCE(MAX(revision),0)+1 AS revision FROM cards WHERE applicant_id=$1',[a.applicant_id]);
    await c.query('INSERT INTO cards(applicant_id,revision) VALUES($1,$2) ON CONFLICT DO NOTHING',[a.applicant_id,rev.rows[0].revision]);
    await event(c,'AllocationChanged',a.applicant_id,{...a,revision:rev.rows[0].revision}); changed++;
   }
@@ -145,6 +157,11 @@ app.post('/batches/:id/sheets', asyncRoute(async (req,res) => {
   const inserted=await c.query(`INSERT INTO sheets(id,applicant_id,shift,batch_id,checksum,object_key,answers)
    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id`,
    [input.applicantId,input.applicantId,input.shift,req.params.id,checksum,objectKey,JSON.stringify(input.answers)]);
+  if (!inserted.rowCount) {
+   const existing=await c.query('SELECT checksum,shift FROM sheets WHERE applicant_id=$1',[input.applicantId]);
+   if(existing.rows[0].checksum!==checksum || existing.rows[0].shift!==input.shift)
+    throw Object.assign(Error('Conflicting sheet'),{status:409});
+  }
   if (inserted.rowCount) await event(c,'SheetUploaded',input.applicantId,{shift:input.shift,checksum});
   return {accepted:Boolean(inserted.rowCount),checksum};
  }); res.json(result);
@@ -153,6 +170,7 @@ app.post('/keys/:shift', asyncRoute(async (req,res) => {
  requireRole(req,'board'); const shift=Number(req.params.shift);
  const input=z.object({answers:z.array(z.union([z.string(),z.array(z.string()),z.null()])).length(150),status:z.enum(['provisional','final'])}).parse(req.body);
  const version=await transaction(async c => {
+  await c.query('SELECT pg_advisory_xact_lock(164294)');
   const v=await c.query('SELECT COALESCE(MAX(version),0)+1 AS version FROM answer_keys WHERE shift=$1',[shift]);
   await c.query('INSERT INTO answer_keys(shift,version,answers,status) VALUES($1,$2,$3,$4)',[shift,v.rows[0].version,JSON.stringify(input.answers),input.status]);
   await event(c,'AnswerKeyPublished',String(shift),{shift,version:v.rows[0].version,status:input.status});
@@ -207,23 +225,28 @@ app.post('/results/:revision/rebuild', asyncRoute(async (req,res) => {
 }));
 app.get('/results/:id', asyncRoute(async (req,res) => {
  requireCandidate(req,req.params.id);
- const q=await db.query(`SELECT r.* FROM results r JOIN result_revisions v ON v.id=r.revision
-  WHERE r.applicant_id=$1 AND v.status='ready' AND v.release_at<=COALESCE((SELECT current_time FROM clock WHERE id=1),now()) ORDER BY r.revision DESC LIMIT 1`,[req.params.id]);
+ const q=await db.query(`SELECT r.*,v.reason FROM results r JOIN result_revisions v ON v.id=r.revision
+  WHERE r.applicant_id=$1 AND v.status='ready' AND v.release_at<=COALESCE((SELECT "current_time" FROM clock WHERE id=1),now()) ORDER BY r.revision DESC LIMIT 1`,[req.params.id]);
  if (!q.rowCount) return res.status(404).json({error:'Result not available'});
  res.json(q.rows[0]);
 }));
 app.get('/results/:id/history', asyncRoute(async (req,res) => {
  requireCandidate(req,req.params.id); const q=await db.query(`SELECT r.*,v.reason FROM results r JOIN result_revisions v ON v.id=r.revision
-  WHERE r.applicant_id=$1 AND v.status='ready' AND v.release_at<=COALESCE((SELECT current_time FROM clock WHERE id=1),now()) ORDER BY r.revision`,[req.params.id]);
+  WHERE r.applicant_id=$1 AND v.status='ready' AND v.release_at<=COALESCE((SELECT "current_time" FROM clock WHERE id=1),now()) ORDER BY r.revision`,[req.params.id]);
  res.json(q.rows);
 }));
-app.get('/jobs', asyncRoute(async (req,res) => { requireRole(req,'board'); res.json(await jobs.getJobCounts()); }));
+app.get('/jobs', asyncRoute(async (req,res) => { requireRole(req,'board'); res.json(Object.fromEntries(await Promise.all([...jobs].map(async ([k,q])=>[k,await q.getJobCounts()])))); }));
 app.post('/notifications/result/:revision', asyncRoute(async (req,res) => {
  requireRole(req,'board'); const revision=Number(req.params.revision);
- const q=await db.query(`INSERT INTO notifications(id,applicant_id,channel,topic,vendor_key)
-  SELECT 'result:'||$1||':'||applicant_id,applicant_id,'sms','result:'||$1,'result:'||$1||':'||applicant_id FROM results WHERE revision=$1
-  ON CONFLICT DO NOTHING RETURNING id`,[revision]);
- for (const row of q.rows) await enqueue('notify',row.id,{notificationId:row.id});
+ const q=await transaction(async c=>{
+  const inserted=await c.query(`INSERT INTO notifications(id,applicant_id,channel,topic,vendor_key)
+   SELECT 'result:'||r.revision||':'||r.applicant_id,r.applicant_id,'sms','result:'||r.revision,'result:'||r.revision||':'||r.applicant_id
+   FROM results r JOIN result_revisions v ON r.revision=v.id WHERE r.revision=$1 AND v.status='ready'
+   AND v.release_at<=COALESCE((SELECT "current_time" FROM clock WHERE id=1),now())
+   ON CONFLICT DO NOTHING RETURNING id`,[revision]);
+  for(const row of inserted.rows) await event(c,'NotificationRequested',row.id,{});
+  return inserted;
+ });
  res.json({queued:q.rowCount});
 }));
 app.get('/notifications/:id', asyncRoute(async (req,res) => {

@@ -6,15 +6,15 @@ import { randomUUID } from 'node:crypto';
 
 export const db = new pg.Pool({ connectionString: process.env.DATABASE_URL ?? 'postgres://pariksha:pariksha@localhost:5432/pariksha' });
 export const redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379', { maxRetriesPerRequest: null });
-export const jobs = new Queue('pariksha', { connection: redis });
+export const jobs = new Map(['card','score','notify','publish'].map(name=>[name,new Queue(name,{connection:redis})]));
 export const objects = new Minio.Client({
  endPoint: process.env.MINIO_ENDPOINT ?? 'localhost', port: Number(process.env.MINIO_PORT ?? 9000),
  useSSL: false, accessKey: process.env.MINIO_ACCESS_KEY ?? 'minioadmin', secretKey: process.env.MINIO_SECRET_KEY ?? 'minioadmin'
 });
 export const bucket = 'pariksha';
-export async function ensureBucket() { if (!await objects.bucketExists(bucket)) await objects.makeBucket(bucket); }
+export async function ensureBucket() { if (!await objects.bucketExists(bucket)) try { await objects.makeBucket(bucket); } catch(e) { if (!await objects.bucketExists(bucket)) throw e; } }
 export async function now(): Promise<Date> {
- const r = await db.query('SELECT COALESCE(current_time,now()) AS time FROM clock WHERE id=1');
+ const r = await db.query('SELECT COALESCE("current_time",now()) AS time FROM clock WHERE id=1');
  return new Date(r.rows[0].time);
 }
 export async function event(client: pg.PoolClient, type: string, aggregateId: string, payload: object, correlationId: string = randomUUID()) {
@@ -27,6 +27,6 @@ export async function transaction<T>(run: (client: pg.PoolClient) => Promise<T>)
  finally { client.release(); }
 }
 export async function enqueue(name: string, id: string, data: object, priority = 10) {
- await jobs.add(name, data, { jobId: `${name}-${id}`, priority, attempts: 8,
+ await jobs.get(name)!.add(name, data, { jobId: `${name}-${encodeURIComponent(id)}`, priority, attempts: name==="publish"?19:8,
   backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: 1000 });
 }

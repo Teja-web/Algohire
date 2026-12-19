@@ -12,6 +12,8 @@ services:
     volumes: ["pgdata:/var/lib/postgresql/data"]
   redis:
     image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes: ["broker:/data"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -20,7 +22,7 @@ services:
     image: localstack/localstack:4.9.0
     environment:
       SERVICES: s3
-    ports: ["4566:4566"]
+    ports: ["127.0.0.1:${S3_PORT:-4566}:4566"]
     volumes: ["objects:/var/lib/localstack"]
   migrate:
     build: .
@@ -33,6 +35,7 @@ services:
       MINIO_ACCESS_KEY: test
       MINIO_SECRET_KEY: test
       PUBLIC_URL: http://localhost:3000
+      DEMO_SEED: ${DEMO_SEED:-on}
       API_URL: http://app:3000
     depends_on:
       postgres: {condition: service_healthy}
@@ -40,23 +43,57 @@ services:
     build: .
     command: npm start
     environment: *appenv
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:${API_PORT:-3000}:3000"]
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
       minio: {condition: service_started}
-  worker:
+  worker: &worker
     build: .
     command: npm run worker
-    environment: *appenv
+    environment:
+      <<: *appenv
+      ROLE: dispatch
     depends_on:
-      migrate: {condition: service_completed_successfully}
-      redis: {condition: service_healthy}
-      minio: {condition: service_started}
+      app: {condition: service_started}
+  card:
+    <<: *worker
+    restart: on-failure
+    environment: {<<: *appenv, ROLE: card, CRASH_AFTER: "${CRASH_AFTER:-}"}
+  score:
+    <<: *worker
+    environment: {<<: *appenv, ROLE: score}
+  notify:
+    <<: *worker
+    environment: {<<: *appenv, ROLE: notify}
+  gateway:
+    build: .
+    command: npx --no-install tsx src/simulator.ts
+    environment: {ROLE: gateway, REDIS_URL: redis://redis:6379/1}
+    depends_on: [redis]
+  vendor:
+    build: .
+    command: npx --no-install tsx src/simulator.ts
+    depends_on: [redis]
+    environment: {ROLE: vendor, DROP_PERCENT: "${DROP_PERCENT:-2}", REDIS_URL: redis://redis:6379/2}
+  department:
+    build: .
+    command: npx --no-install tsx src/simulator.ts
+    depends_on: [redis]
+    environment: {ROLE: department, REDIS_URL: redis://redis:6379/3, DEPARTMENT_KEY: "${DEPARTMENT_KEY:-local-fictional-demo}"}
+  publish:
+    <<: *worker
+    environment: {<<: *appenv, ROLE: publish, DEPARTMENT_KEY: "${DEPARTMENT_KEY:-local-fictional-demo}"}
+  demo:
+    <<: *worker
+    command: npx --no-install tsx scripts/demo.ts
+    environment: *appenv
+    depends_on: [card, score, worker]
   web:
     build: ./web
-    ports: ["5173:5173"]
+    ports: ["127.0.0.1:${WEB_PORT:-5173}:5173"]
     depends_on: [app]
 volumes:
+  broker:
   pgdata:
   objects:

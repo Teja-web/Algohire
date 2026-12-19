@@ -9,6 +9,17 @@ const people:Candidate[]=Array.from({length:count},(_,i)=>({id:`candidate-${Stri
  district_preferences:[districts[i%30],districts[(i+1)%30],districts[(i+2)%30]],
  needs_ground_floor:i%20===0,needs_scribe:i%100===0}));
 const start=performance.now(); const assignments=allocate(people,seats);
+const second=allocate([...people].reverse(),[...seats].reverse());
+const accessible=new Map<string,number>();
+for(let i=0;i<count;i++){
+ const a=assignments[i], b=second[i];
+ if(a.applicant_id!==people[i].id || a.applicant_id!==b.applicant_id || a.centre_id!==b.centre_id || a.shift!==b.shift || a.ground_floor!==b.ground_floor)
+  throw Error('Non-deterministic assignment');
+ if((people[i].needs_ground_floor||people[i].needs_scribe)&&!a.ground_floor) throw Error('Accessibility unmet');
+ const key=a.centre_id+'-'+a.shift;
+ if(a.ground_floor)accessible.set(key,(accessible.get(key)??0)+1);
+}
+if(Math.max(...accessible.values())>400) throw Error('Ground floor over capacity');
 const counts=new Map<string,number>();
 for (const a of assignments) counts.set(`${a.centre_id}:${a.shift}`,(counts.get(`${a.centre_id}:${a.shift}`)??0)+1);
 if (assignments.length!==count || Math.max(...counts.values())>1000) throw Error('Allocation invariant failed');

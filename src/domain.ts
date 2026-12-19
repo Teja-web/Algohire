@@ -16,7 +16,7 @@ export function allocate(candidates: Candidate[], seats: Seat[], retained: Assig
   if (seat.used > seat.capacity || seat.groundUsed > seat.ground_floor_capacity) throw Error('Retained allocation exceeds capacity');
   assigned.set(old.applicant_id, old);
  }
- const ordered = [...candidates].sort((a,b) => new Date(a.applied_at).valueOf()-new Date(b.applied_at).valueOf() || a.id.localeCompare(b.id));
+ const ordered = [...candidates].sort((a,b) => Number(b.needs_ground_floor || b.needs_scribe)-Number(a.needs_ground_floor || a.needs_scribe) || new Date(a.applied_at).valueOf()-new Date(b.applied_at).valueOf() || a.id.localeCompare(b.id));
  for (const person of ordered) {
   if (assigned.has(person.id)) continue;
   const ground = person.needs_ground_floor || person.needs_scribe;

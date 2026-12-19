@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS outbox (
  created_at timestamptz NOT NULL DEFAULT now(), delivered_at timestamptz
 );
 CREATE TABLE IF NOT EXISTS inbox (consumer text NOT NULL, event_id bigint NOT NULL, PRIMARY KEY(consumer,event_id));
-CREATE TABLE IF NOT EXISTS clock (id integer PRIMARY KEY DEFAULT 1, current_time timestamptz);
-INSERT INTO clock(id,current_time) VALUES(1,NULL) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS clock (id integer PRIMARY KEY DEFAULT 1, "current_time" timestamptz);
+INSERT INTO clock(id,"current_time") VALUES(1,NULL) ON CONFLICT DO NOTHING;
 CREATE INDEX IF NOT EXISTS ix_alloc_centre_shift ON allocations(centre_id,shift);
 CREATE INDEX IF NOT EXISTS ix_outbox_pending ON outbox(id) WHERE delivered_at IS NULL;
