@@ -1,0 +1,101 @@
+openapi: 3.0.3
+info:
+  title: ParikshaHub prototype API
+  version: 0.1.0
+  description: Local demonstration only. x-demo-user is not production authentication.
+servers:
+  - url: http://localhost:3000
+components:
+  securitySchemes:
+    DemoUser:
+      type: apiKey
+      in: header
+      name: x-demo-user
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+security:
+  - DemoUser: []
+paths:
+  /health:
+    get:
+      security: []
+      responses:
+        '200': {description: Healthy}
+  /applicants:
+    post:
+      summary: Apply for the exam
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201': {description: Created}
+  /payments:
+    post:
+      summary: Create or retrieve one payment per applicant and purpose
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '200': {description: Payment}
+  /simulator/gateway/callback:
+    post:
+      summary: Simulate gateway callback
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '200': {description: Payment state}
+  /centres:
+    post:
+      summary: Create centre and shift capacities
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '201': {description: Created}
+  /centres/{id}/cancel:
+    post:
+      summary: Cancel a centre
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: Cancelled}
+  /allocation/run:
+    post:
+      summary: Deterministically allocate eligible candidates
+      responses:
+        '200': {description: Allocation summary}
+  /applicants/{id}/photo:
+    patch:
+      summary: Update photo and request priority card regeneration
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
+      responses:
+        '200': {description: New card revision}
+  /admit/{id}/status:
+    get:
+      summary: Card generation status
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: Card status}
+  /admit/{id}/download:
+    get:
+      summary: Download latest valid PDF
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: PDF, content: {application/pdf: {schema: {type: string, format: binary}}}}
+        '202': {description: Still generating}
+  /qr/{id}/{revision}:
+    get:
+      security: []
+      summary: Public card validity check
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}, {name: revision, in: path, required: true, schema: {type: integer}}]
+      responses:
+        '200': {description: Validity boolean}
+  /results/{id}:
+    get:
+      summary: Latest released result
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: Result}
+        '404': {description: Not released}
+  /results/{id}/history:
+    get:
+      summary: Released revisions and reasons
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        '200': {description: Revision history}
