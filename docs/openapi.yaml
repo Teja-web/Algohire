@@ -99,3 +99,35 @@ paths:
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses:
         '200': {description: Revision history}
+  /dashboard:
+    get: {"summary": "Role-specific records", "responses": {"200": {"description": "Success"}}}
+  /jobs:
+    get: {"summary": "Board queue counts", "responses": {"200": {"description": "Success"}}}
+  /notifications/{id}:
+    get: {"summary": "Candidate delivery history", "responses": {"200": {"description": "Success"}}, "parameters": [{"name": "id", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+  /admin/clock:
+    post: {"summary": "Set the demo clock or reset to system time", "responses": {"200": {"description": "Success"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"time": {"type": "string", "format": "date-time", "nullable": true}}, "required": ["time"]}}}}}
+  /attendance:
+    post: {"summary": "Report attendance by observation time", "responses": {"200": {"description": "Success"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"applicantId": {"type": "string"}, "present": {"type": "boolean"}, "observedAt": {"type": "string", "format": "date-time", "nullable": false}, "sourceId": {"type": "string"}}, "required": ["applicantId", "present", "observedAt", "sourceId"]}}}}}
+  /batches/{id}/sheets:
+    post: {"summary": "Upload one sheet or retry by candidate", "responses": {"200": {"description": "Success"}}, "parameters": [{"name": "id", "required": true, "schema": {"type": "string"}, "in": "path"}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"hubId": {"type": "string"}, "applicantId": {"type": "string"}, "shift": {"type": "integer"}, "answers": {"type": "array", "minItems": 150, "maxItems": 150, "items": {"type": "string", "nullable": true}}}, "required": ["hubId", "applicantId", "shift", "answers"]}}}}}
+  /keys/{shift}:
+    post: {"summary": "Publish a provisional or final answer key", "responses": {"201": {"description": "Success"}}, "parameters": [{"name": "shift", "required": true, "schema": {"type": "string"}, "in": "path"}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"answers": {"type": "array", "minItems": 150, "maxItems": 150, "items": {"oneOf": [{"type": "string", "nullable": true}, {"type": "array", "items": {"type": "string"}}]}}, "status": {"type": "string"}}, "required": ["answers", "status"]}}}}}
+  /objections:
+    post: {"summary": "File an objection and create a fee request", "responses": {"201": {"description": "Success"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"id": {"type": "string"}, "applicantId": {"type": "string"}, "shift": {"type": "integer"}, "question": {"type": "integer"}}, "required": ["id", "applicantId", "shift", "question"]}}}}}
+  /objections/{id}/decision:
+    post: {"summary": "Decide a paid objection as reviewer", "responses": {"200": {"description": "Success"}}, "parameters": [{"name": "id", "required": true, "schema": {"type": "string"}, "in": "path"}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"upheld": {"type": "boolean"}}, "required": ["upheld"]}}}}}
+  /simulator/gateway/refund-callback:
+    post: {"summary": "Confirm a refund", "responses": {"200": {"description": "Success"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}}}}
+  /scoring/run:
+    post: {"summary": "Queue scoring for present candidates", "responses": {"200": {"description": "Success"}}}
+  /results/prepare:
+    post: {"summary": "Prepare an immutable revision", "responses": {"200": {"description": "Success"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"reason": {"type": "string"}, "releaseAt": {"type": "string", "format": "date-time", "nullable": false}}, "required": ["releaseAt"]}}}}}
+  /results/{revision}/rebuild:
+    post: {"summary": "Restore a result snapshot", "responses": {"200": {"description": "Success"}}, "parameters": [{"name": "revision", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+  /notifications/result/{revision}:
+    post: {"summary": "Queue released results", "responses": {"200": {"description": "Success"}}, "parameters": [{"name": "revision", "required": true, "schema": {"type": "string"}, "in": "path"}]}
+  /simulator/vendor/receipt:
+    post: {"summary": "Record delivery confirmation", "responses": {"200": {"description": "Success"}}, "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]}}}}}
+  /revisions:
+    post: {"summary": "Receive signed revision at the department simulator", "responses": {"200": {"description": "Success"}}, "servers": [{"url": "http://department:3000"}], "security": [], "parameters": [{"in": "header", "name": "x-signature", "required": true, "schema": {"type": "string"}, "description": "Hex HMAC-SHA256 over raw body"}], "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"revision": {"type": "integer"}, "reason": {"type": "string"}, "releaseAt": {"type": "string", "format": "date-time", "nullable": false}}, "required": ["revision", "releaseAt"]}}}}}

@@ -2,7 +2,7 @@
 
 ## Local deployment
 
-Start Docker Desktop and run `docker compose up --build -d`. PostgreSQL migration and demo seeding precede the API and worker. `docker compose ps` and `docker compose logs -f app worker` show status. Use `docker compose up --scale worker=3 -d` to add workers. Stop one worker with `docker compose stop worker`; restore it with `docker compose start worker`. Compose service scaling cannot individually target a replica by service name; use `docker ps` and `docker kill <container>` for a worker-kill exercise.
+Start Docker Desktop and run `docker compose up --build -d`. PostgreSQL migration and demo seeding precede the API and worker. `docker compose ps` and `docker compose logs -f app worker` show status. Use `docker compose up --scale card=3 -d` to add workers. Stop one worker with `docker compose stop card`; restore it with `docker compose start card`. Compose service scaling cannot individually target a replica by service name; use `docker ps` and `docker kill <container>` for a worker-kill exercise.
 
 The current stack is a local demonstration. No public deployment, domain, TLS, secret manager, durable backups, or production authentication is configured. The assessment's live URL and role logins are therefore outstanding.
 
@@ -14,4 +14,13 @@ Monitor PostgreSQL transaction errors, outbox age, BullMQ waiting/failed counts,
 
 ## Capacity and cost
 
-The included load command issues a small configurable number of result lookups and prints throughput plus p50/p95 latency. It has not been run against a live Compose stack in this environment. There are no defensible admit-card release or result-day capacity numbers or monthly cloud-cost estimate yet. Collect these after selecting and measuring a public deployment; storage, egress, database capacity, and SMS/WhatsApp charges will dominate cost.
+Local Docker measurements with the scoring worker stopped, 20 results and repeated reads of candidate-1 follow.
+
+| Requests | Concurrency | Requests/s | p50 ms | p95 ms | Failures |
+|---|---|---|---|---|---|
+| 500 | 25 | 874 | 18 | 99 | 0 |
+| 2,000 | 100 | 1,094 | 72 | 212 | 0 |
+
+Four times the concurrency raised throughput by only 25% while p95 more than doubled. These short runs do not establish sustained capacity across many candidates. The first 20-card run took 18.86 seconds including worker loss and recovery. SMS alone at 100/s takes 150 minutes for 900,000 recipients. Meeting 30 minutes requires at least 500/s across channels. Current fallback cannot meet that target.
+
+Public hosting and vendor pricing are undecided. An illustrative monthly budget assumes two $30 compute instances, $40 for PostgreSQL, $15 Redis and $10 storage, or $125 before network traffic and messaging. This is a planning assumption without a provider quote. LocalStack persistence across container recreation is unverified. Back up the bucket separately.

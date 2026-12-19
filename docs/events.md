@@ -17,9 +17,9 @@ Events are rows in `outbox` with `id`, `type`, `version` (currently 1), `aggrega
 | SheetScored | Score worker | Audit only | Sheet, key version, raw, wrong |
 | ObjectionFiled | API | Audit only | Objection input |
 | ObjectionDecided | API | Audit only | Upheld or rejected |
-| ResultRevisionReady | Result preparation | Audit only | Revision and release time |
+| ResultRevisionReady | Result preparation | publish | Revision and release time |
 | NotificationDelivered | Notification worker | Audit only | Channel and topic |
 
-The BullMQ `pariksha` queue contains `card`, `score`, and `notify` jobs. All use exponential backoff starting at one second, eight attempts, and stable job IDs. Card photo changes have priority 1; bulk cards and scoring use priority 10. Failed jobs remain queryable in BullMQ but there is no separate dead-letter queue or recovery UI yet. Unknown event versions are not currently handled; a production consumer must route them to quarantine rather than silently acknowledge them.
+The dispatcher routes NotificationRequested to notify by notification ID. ResultRevisionReady waits for the release clock, then goes to publish with revision, releaseAt and reason. Separate BullMQ queues card, score, notify and publish use stable IDs and exponential retry starting at one second. Publication gets 19 attempts, other work gets eight. Card photo changes have priority 1; bulk cards and scoring use priority 10. Failed jobs remain queryable in BullMQ but there is no separate dead-letter queue or recovery UI yet. Unknown event versions are not currently handled; a production consumer must route them to quarantine rather than silently acknowledge them.
 
-Department-signed notifications and verification are not implemented. No cryptographic claim should be inferred from the demo notification endpoint.
+The publication worker sends POST /revisions to the internal department simulator. Verify x-signature by computing HMAC-SHA256 over the exact request body with DEPARTMENT_KEY, decoding the hexadecimal signature and comparing equal-length buffers with timingSafeEqual. Duplicate revisions keep the first receipt. The default demo key is public and unsuitable for deployment.
