@@ -89,3 +89,5 @@ CREATE TABLE IF NOT EXISTS clock (id integer PRIMARY KEY DEFAULT 1, "current_tim
 INSERT INTO clock(id,"current_time") VALUES(1,NULL) ON CONFLICT DO NOTHING;
 CREATE INDEX IF NOT EXISTS ix_alloc_centre_shift ON allocations(centre_id,shift);
 CREATE INDEX IF NOT EXISTS ix_outbox_pending ON outbox(id) WHERE delivered_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS ix_outbox_priority ON outbox ((type='PhotoChanged') DESC,id) WHERE delivered_at IS NULL;

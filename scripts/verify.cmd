@@ -8,6 +8,7 @@ set S3_PORT=0
 set DEMO_SEED=off
 set DROP_PERCENT=100
 set CRASH_AFTER=10
+set SCORE_CRASH_AFTER=10
 docker compose up --build -d || goto failed
 docker compose exec -T app npm run check || goto failed
 docker compose exec -T app npm test || goto failed

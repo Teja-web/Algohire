@@ -10,7 +10,7 @@ Choose Candidate 1 to download a PDF and inspect results. Board shows card count
 
 ## Reproduce the checks
 
-Run `.\scripts\verify.cmd` from Windows. The script starts its own Compose project with random ports, runs the fixed 20-person fixture, stops scoring for load tests, runs the 900,000-person allocation benchmark and removes its temporary containers and volumes. The fixture tests scenarios 1, 2, 4, 7, 10, 13 and 18 in sequence. It kills a card worker during processing. The benchmark checks the allocation algorithm twice in memory. See the [coverage table](docs/solution.md) for differences from the full brief.
+Run `.\scripts\verify.cmd` from Windows. The script starts its own Compose project with random ports, runs the fixed 20-person fixture, stops scoring for load tests, runs the 900,000-person allocation benchmark and removes its temporary containers and volumes. The fixture tests scenarios 1, 2, 4, 3, 5, 7, 15, 10, 11, 13 and 18 in sequence. It kills a card worker during generation and a scoring worker during re-scoring. The benchmark checks the allocation algorithm twice in memory. See the [coverage table](docs/solution.md) for differences from the full brief.
 
 | Task on the running local demo | Command |
 | --- | --- |

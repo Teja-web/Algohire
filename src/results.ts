@@ -2,6 +2,18 @@ import { normalise, stats } from './domain.js';
 import { createHash } from 'node:crypto';
 import { bucket, db, event, objects, transaction } from './infra.js';
 
+type ResultRow={applicantId:string;sheetId:string;keyVersion:number;raw:number;normalised:number;rank:number};
+async function writeProjection(c:import('pg').PoolClient,revision:number,rows:ResultRow[]){
+ for(let i=0;i<rows.length;i+=5000){
+  await c.query(`INSERT INTO results(revision,applicant_id,sheet_id,key_version,normalisation_version,raw,normalised,rank)
+   SELECT $1,"applicantId","sheetId","keyVersion",$1,raw,normalised,rank
+   FROM jsonb_to_recordset($2) AS r("applicantId" text,"sheetId" text,"keyVersion" int,raw numeric,normalised numeric,rank int)
+   ON CONFLICT(revision,applicant_id) DO UPDATE SET sheet_id=excluded.sheet_id,key_version=excluded.key_version,
+   normalisation_version=excluded.normalisation_version,raw=excluded.raw,normalised=excluded.normalised,rank=excluded.rank`,
+   [revision,JSON.stringify(rows.slice(i,i+5000))]);
+ }
+}
+
 export async function prepareResults(reason: string, releaseAt: Date) {
  if (!Number.isFinite(releaseAt.valueOf())) throw Error('Invalid release time');
  return transaction(async c => {
@@ -34,15 +46,12 @@ export async function prepareResults(reason: string, releaseAt: Date) {
   const ranked=scores.rows.map(r=>({ ...r,normalised:normalise(r.raw,byShift.get(r.shift)!.mean,byShift.get(r.shift)!.sd,all.mean,all.sd) }))
    .sort((a,b)=>b.normalised-a.normalised || a.wrong-b.wrong || new Date(a.dob).valueOf()-new Date(b.dob).valueOf() || a.applicant_id.localeCompare(b.applicant_id));
   const v=await c.query('SELECT COALESCE(MAX(id),0)+1 AS id FROM result_revisions'); const revision=v.rows[0].id;
-  const snapshot=Buffer.from(JSON.stringify(ranked.map((r,i)=>({applicantId:r.applicant_id,sheetId:r.sheet_id,keyVersion:r.key_version,raw:r.raw,normalised:r.normalised,rank:i+1}))));
+  const rows=ranked.map((r,i)=>({applicantId:r.applicant_id,sheetId:r.sheet_id,keyVersion:r.key_version,raw:r.raw,normalised:r.normalised,rank:i+1}));
+  const snapshot=Buffer.from(JSON.stringify(rows));
   const hash=createHash('sha256').update(snapshot).digest('hex'); const key=`results/${revision}-${hash}.json`;
   await objects.putObject(bucket,key,snapshot);
   await c.query("INSERT INTO result_revisions(id,reason,release_at,status,snapshot_key,snapshot_hash) VALUES($1,$2,$3,'preparing',$4,$5)",[revision,reason,releaseAt,key,hash]);
-  for (let i=0;i<ranked.length;i++) {
-   const r=ranked[i];
-   await c.query(`INSERT INTO results(revision,applicant_id,sheet_id,key_version,normalisation_version,raw,normalised,rank)
-    VALUES($1,$2,$3,$4,$1,$5,$6,$7)`,[revision,r.applicant_id,r.sheet_id,r.key_version,r.raw,r.normalised,i+1]);
-  }
+  await writeProjection(c,revision,rows);
   await c.query("UPDATE result_revisions SET status='ready' WHERE id=$1",[revision]);
   await event(c,'ResultRevisionReady',String(revision),{revision,releaseAt:releaseAt.toISOString(),reason});
   return {revision,count:ranked.length};
@@ -56,11 +65,10 @@ export async function rebuildResults(revision: number) {
  for await (const chunk of await objects.getObject(bucket,v.rows[0].snapshot_key)) chunks.push(Buffer.from(chunk));
  const data=Buffer.concat(chunks);
  if (createHash('sha256').update(data).digest('hex')!==v.rows[0].snapshot_hash) throw Error('Snapshot hash mismatch');
- const rows=JSON.parse(data.toString()) as {applicantId:string;sheetId:string;keyVersion:number;raw:number;normalised:number;rank:number}[];
+ const rows=JSON.parse(data.toString()) as ResultRow[];
  await transaction(async c => {
   await c.query('SELECT pg_advisory_xact_lock(164294)');
-  for (const r of rows) await c.query(`INSERT INTO results(revision,applicant_id,sheet_id,key_version,normalisation_version,raw,normalised,rank)
-   VALUES($1,$2,$3,$4,$1,$5,$6,$7) ON CONFLICT DO NOTHING`,[revision,r.applicantId,r.sheetId,r.keyVersion,r.raw,r.normalised,r.rank]);
+  await writeProjection(c,revision,rows);
  });
  const check=await db.query('SELECT COUNT(*)::int AS count FROM results WHERE revision=$1',[revision]);
  if (check.rows[0].count!==rows.length) throw Error('Rebuild row count mismatch');

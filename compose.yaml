@@ -62,7 +62,8 @@ services:
     environment: {<<: *appenv, ROLE: card, CRASH_AFTER: "${CRASH_AFTER:-}"}
   score:
     <<: *worker
-    environment: {<<: *appenv, ROLE: score}
+    restart: on-failure
+    environment: {<<: *appenv, ROLE: score, SCORE_CRASH_AFTER: "${SCORE_CRASH_AFTER:-}"}
   notify:
     <<: *worker
     environment: {<<: *appenv, ROLE: notify}

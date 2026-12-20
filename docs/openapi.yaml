@@ -50,10 +50,11 @@ paths:
         '201': {description: Created}
   /centres/{id}/cancel:
     post:
-      summary: Cancel a centre
+      summary: Revoke current cards at this centre immediately. Run POST /allocation/run to issue replacements.
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       responses:
-        '200': {description: Cancelled}
+        '200': {description: Cancelled or already cancelled}
+        '404': {description: Unknown centre}
   /allocation/run:
     post:
       summary: Deterministically allocate eligible candidates
@@ -61,11 +62,12 @@ paths:
         '200': {description: Allocation summary}
   /applicants/{id}/photo:
     patch:
-      summary: Update photo and request priority card regeneration
+      summary: Store a photo and request priority regeneration if the candidate holds an active seat
       parameters: [{name: id, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object}}}}
       responses:
-        '200': {description: New card revision}
+        '200': {description: Card revision reused for identical uploads or null without an active seat}
+        '404': {description: Unknown applicant}
   /admit/{id}/status:
     get:
       summary: Card generation status

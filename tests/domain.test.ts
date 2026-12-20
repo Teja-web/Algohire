@@ -26,3 +26,33 @@ test('dropped and multiple-answer questions score correctly',()=>{
  assert.deepEqual(score(['A','B','C','C'],['A',['B','D'],null,'A']),{raw:2.75,wrong:1});
  assert.equal(normalise(10,10,2,12,4),12);
 });
+
+test('seeded cancellations, reopening and retries preserve every unaffected seat',()=>{
+ let seed=20261220;
+ function random(n:number){
+  seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+  return Math.floor(seed/4294967296*n);
+ }
+ const seats:Seat[]=Array.from({length:8},(_,i)=>({centre_id:String(i),district:String(i%3),shift:1,capacity:12,ground_floor_capacity:6}));
+ const people:Candidate[]=Array.from({length:40},(_,i)=>({id:String(i),district_preferences:[String(random(3)),'1','2'],
+  applied_at:new Date(i*1000).toISOString(),needs_ground_floor:i%5===0,needs_scribe:i%7===0}));
+ let result=allocate(people,seats);
+ for(let step=0;step<250;step++){
+  const target=seats[random(seats.length)];
+  target.cancelled=seats.filter(s=>s.cancelled).length<4 && random(3)>0;
+  const next=allocate(people,seats,result);
+  assert.equal(new Set(next.map(a=>a.applicant_id)).size,people.length);
+  for(const a of next){
+   const person=people[Number(a.applicant_id)];
+   if(person.needs_scribe||person.needs_ground_floor)assert(a.ground_floor);
+   const old=result.find(r=>r.applicant_id===a.applicant_id)!;
+   if(!seats[Number(old.centre_id)].cancelled)assert.deepEqual(a,old);
+  }
+  for(const s of seats){
+   const rows=next.filter(a=>a.centre_id===s.centre_id);
+   assert(rows.length<=(s.cancelled?0:s.capacity));
+   assert(rows.filter(a=>a.ground_floor).length<=s.ground_floor_capacity);
+  }
+  result=next;
+ }
+});

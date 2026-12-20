@@ -8,21 +8,28 @@ export function allocate(candidates: Candidate[], seats: Seat[], retained: Assig
  const districts=[...new Set(available.map(s=>s.district))].sort();
  const pools=new Map(districts.map(d=>[d,available.filter(s=>s.district===d)]));
  const cursors=new Map(districts.map(d=>[d,{general:0,ground:0}]));
+ const slots=new Map(available.map(s=>[s.centre_id+'-'+s.shift,s]));
  const assigned = new Map<string, Assignment>();
  for (const old of retained) {
-  const seat = available.find(s => s.centre_id === old.centre_id && s.shift === old.shift);
+  const seat = slots.get(old.centre_id+'-'+old.shift);
   if (!seat) continue;
   seat.used++; if (old.ground_floor) seat.groundUsed++;
   if (seat.used > seat.capacity || seat.groundUsed > seat.ground_floor_capacity) throw Error('Retained allocation exceeds capacity');
   assigned.set(old.applicant_id, old);
  }
- const ordered = [...candidates].sort((a,b) => Number(b.needs_ground_floor || b.needs_scribe)-Number(a.needs_ground_floor || a.needs_scribe) || new Date(a.applied_at).valueOf()-new Date(b.applied_at).valueOf() || a.id.localeCompare(b.id));
- for (const person of ordered) {
-  if (assigned.has(person.id)) continue;
+ // Parse each timestamp once, including offsets. Sort indices to avoid copying candidate objects.
+ const pending=candidates.filter(c=>!assigned.has(c.id));
+ const times=Float64Array.from(pending,c=>new Date(c.applied_at).valueOf());
+ const accessible=Uint8Array.from(pending,c=>Number(c.needs_ground_floor || c.needs_scribe));
+ const ordered=Uint32Array.from(pending,(_,i)=>i);
+ ordered.sort((a,b)=>accessible[b]-accessible[a] || times[a]-times[b] || pending[a].id.localeCompare(pending[b].id));
+ for (const index of ordered) {
+  const person=pending[index];
   const ground = person.needs_ground_floor || person.needs_scribe;
   let seat:typeof available[number]|undefined;
-  const preferenceOrder=[...new Set([...person.district_preferences,...districts])];
-  for (const district of preferenceOrder) {
+  const prefs=person.district_preferences;
+  for (let i=0;i<prefs.length+districts.length;i++) {
+   const district=i<prefs.length?prefs[i]:districts[i-prefs.length];
    const list=pools.get(district); const cursor=cursors.get(district);
    if (!list || !cursor) continue;
    const kind=ground?'ground':'general';

@@ -91,17 +91,26 @@ app.post('/allocation/run', asyncRoute(async (req,res) => {
   const slots = await c.query('SELECT cs.centre_id,c.district,cs.shift,cs.capacity,c.ground_floor_capacity,c.cancelled FROM centre_shifts cs JOIN centres c ON c.id=cs.centre_id');
   const old = await c.query('SELECT applicant_id,centre_id,shift,ground_floor FROM allocations a JOIN centres c ON c.id=a.centre_id WHERE NOT c.cancelled');
   const assignments = allocate(people.rows as Candidate[],slots.rows as Seat[],old.rows);
-  let changed=0;
-  for (const a of assignments) {
-   const previous = await c.query('SELECT * FROM allocations WHERE applicant_id=$1',[a.applicant_id]);
-   if (previous.rowCount && previous.rows[0].centre_id===a.centre_id && previous.rows[0].shift===a.shift) continue;
-   await c.query(`INSERT INTO allocations(applicant_id,centre_id,shift,ground_floor) VALUES($1,$2,$3,$4)
-    ON CONFLICT(applicant_id) DO UPDATE SET centre_id=$2,shift=$3,ground_floor=$4,revision=allocations.revision+1`,
-    [a.applicant_id,a.centre_id,a.shift,a.ground_floor]);
-   await c.query("UPDATE cards SET status='invalid' WHERE applicant_id=$1 AND status IN ('queued','ready')",[a.applicant_id]);
-   const rev=await c.query('SELECT COALESCE(MAX(revision),0)+1 AS revision FROM cards WHERE applicant_id=$1',[a.applicant_id]);
-   await c.query('INSERT INTO cards(applicant_id,revision) VALUES($1,$2) ON CONFLICT DO NOTHING',[a.applicant_id,rev.rows[0].revision]);
-   await event(c,'AllocationChanged',a.applicant_id,{...a,revision:rev.rows[0].revision}); changed++;
+  // Retained seats are immutable. Only new and displaced applicants need writes.
+  const retained=new Set(old.rows.map(r=>r.applicant_id));
+  const changes=assignments.filter(a=>!retained.has(a.applicant_id));
+  const changed=changes.length;
+  for(let i=0;i<changed;i+=5000){
+   const batch=JSON.stringify(changes.slice(i,i+5000));
+   await c.query(`INSERT INTO allocations(applicant_id,centre_id,shift,ground_floor)
+    SELECT * FROM jsonb_to_recordset($1) AS x(applicant_id text,centre_id text,shift int,ground_floor boolean)
+    ON CONFLICT(applicant_id) DO UPDATE SET centre_id=excluded.centre_id,shift=excluded.shift,
+     ground_floor=excluded.ground_floor,revision=allocations.revision+1`,[batch]);
+   await c.query(`UPDATE cards SET status='invalid' WHERE status IN ('ready','queued')
+    AND applicant_id IN (SELECT applicant_id FROM jsonb_to_recordset($1) AS x(applicant_id text))`,[batch]);
+   await c.query(`WITH issued AS (
+    INSERT INTO cards(applicant_id,revision)
+    SELECT x.applicant_id,1+coalesce((SELECT max(revision) FROM cards WHERE applicant_id=x.applicant_id),0)
+    FROM jsonb_to_recordset($1) AS x(applicant_id text)
+    RETURNING applicant_id,revision)
+    INSERT INTO outbox(type,aggregate_id,payload,correlation_id)
+    SELECT 'AllocationChanged',i.applicant_id,to_jsonb(a)||jsonb_build_object('revision',i.revision,'reissue',a.revision>1),
+      gen_random_uuid()::text FROM issued i JOIN allocations a USING(applicant_id)`,[batch]);
   }
   return { total:assignments.length,changed };
  });
@@ -109,19 +118,36 @@ app.post('/allocation/run', asyncRoute(async (req,res) => {
 }));
 app.post('/centres/:id/cancel', asyncRoute(async (req,res) => {
  requireRole(req,'board'); await transaction(async c => {
-  await c.query('UPDATE centres SET cancelled=true WHERE id=$1',[req.params.id]);
+  await c.query('SELECT pg_advisory_xact_lock(164293)');
+  const result=await c.query('UPDATE centres SET cancelled=true WHERE id=$1 AND NOT cancelled',[req.params.id]);
+  if(!result.rowCount){
+   const centre=await c.query('SELECT 1 FROM centres WHERE id=$1',[req.params.id]);
+   if(!centre.rowCount)throw Object.assign(Error('Centre not found'),{status:404});
+   return;
+  }
+  await c.query(`UPDATE cards SET status='invalid' FROM allocations a
+   WHERE cards.applicant_id=a.applicant_id AND a.centre_id=$1 AND cards.status IN ('ready','queued')`,[req.params.id]);
   await event(c,'CentreCancelled',req.params.id,{centreId:req.params.id});
  }); res.json({ cancelled:req.params.id, next:'Run /allocation/run to reallocate affected candidates' });
 }));
 app.patch('/applicants/:id/photo', asyncRoute(async (req,res) => {
  requireCandidate(req,req.params.id); const photo=await storePhoto(req.params.id,z.string().parse(req.body.photoData));
  const revision=await transaction(async c => {
+  await c.query('SELECT pg_advisory_xact_lock_shared(164293)');
+  const candidate=await c.query('SELECT photo_url FROM applicants WHERE id=$1 FOR UPDATE',[req.params.id]);
+  if(!candidate.rowCount)throw Object.assign(Error('Applicant not found'),{status:404});
+  if(candidate.rows[0].photo_url===photo){
+   const current=await c.query("SELECT revision FROM cards WHERE applicant_id=$1 AND status IN ('ready','queued') ORDER BY revision DESC LIMIT 1",[req.params.id]);
+   return current.rows[0]?.revision ?? null;
+  }
   await c.query('UPDATE applicants SET photo_url=$1 WHERE id=$2',[photo,req.params.id]);
+  const active=await c.query('SELECT 1 FROM allocations a JOIN centres c ON c.id=a.centre_id WHERE a.applicant_id=$1 AND NOT c.cancelled',[req.params.id]);
+  if(!active.rowCount)return null;
   await c.query("UPDATE cards SET status='invalid' WHERE applicant_id=$1 AND status IN ('ready','queued')",[req.params.id]);
   const old=await c.query('SELECT COALESCE(MAX(revision),0)+1 AS revision FROM cards WHERE applicant_id=$1',[req.params.id]);
   await c.query('INSERT INTO cards(applicant_id,revision) VALUES($1,$2)',[req.params.id,old.rows[0].revision]);
   await event(c,'PhotoChanged',req.params.id,{revision:old.rows[0].revision}); return old.rows[0].revision;
- }); await enqueue('card',`${req.params.id}-${revision}`,{applicantId:req.params.id,revision},1); res.json({revision});
+ }); res.json({revision});
 }));
 app.get('/admit/:id/status', asyncRoute(async (req,res) => {
  requireCandidate(req,req.params.id);
@@ -141,10 +167,10 @@ app.get('/qr/:id/:revision', asyncRoute(async (req,res) => {
 app.post('/attendance', asyncRoute(async (req,res) => {
  requireRole(req,'board'); const input=z.object({applicantId:z.string(),present:z.boolean(),observedAt:z.string().datetime(),sourceId:z.string()}).parse(req.body);
  await transaction(async c => {
-  await c.query(`INSERT INTO attendance(applicant_id,present,observed_at,source_id) VALUES($1,$2,$3,$4)
+  const changed=await c.query(`INSERT INTO attendance(applicant_id,present,observed_at,source_id) VALUES($1,$2,$3,$4)
    ON CONFLICT(applicant_id) DO UPDATE SET present=EXCLUDED.present,observed_at=EXCLUDED.observed_at,source_id=EXCLUDED.source_id
    WHERE attendance.observed_at < EXCLUDED.observed_at`,[input.applicantId,input.present,input.observedAt,input.sourceId]);
-  await event(c,'AttendanceObserved',input.applicantId,input);
+  if(changed.rowCount) await event(c,'AttendanceObserved',input.applicantId,input);
  }); res.json({ok:true});
 }));
 app.post('/batches/:id/sheets', asyncRoute(async (req,res) => {
